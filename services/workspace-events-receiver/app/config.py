@@ -36,6 +36,10 @@ class Config:
     # Webhook security: shared secret for signature/verification (optional but recommended)
     webhook_verification_secret: Optional[str] = None
 
+    # Audit DB (POAGENT-005): optional; when set, event_received is written after enqueue
+    audit_db_url: str = ""
+    audit_project_id: str = "default"
+
     # Log level
     log_level: str = "INFO"
 
@@ -47,6 +51,8 @@ class Config:
         tasks_queue = os.environ.get("TASKS_QUEUE", TASKS_QUEUE_NAME).strip()
         target_service_url = os.environ.get("TARGET_SERVICE_URL", "").strip().rstrip("/")
         webhook_secret = os.environ.get("WEBHOOK_VERIFICATION_SECRET", "").strip() or None
+        audit_db_url = os.environ.get("AUDIT_DB_URL", "").strip()
+        audit_project_id = os.environ.get("AUDIT_PROJECT_ID", "default").strip() or "default"
         log_level = os.environ.get("LOG_LEVEL", "INFO").strip().upper()
 
         return cls(
@@ -55,6 +61,8 @@ class Config:
             tasks_queue=tasks_queue,
             target_service_url=target_service_url,
             webhook_verification_secret=webhook_secret,
+            audit_db_url=audit_db_url,
+            audit_project_id=audit_project_id,
             log_level=log_level,
         )
 

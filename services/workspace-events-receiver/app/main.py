@@ -11,10 +11,11 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from app.audit_client import AuditClientError, upsert_event_received
 from app.config import Config, SERVICE_NAME
 from app.metrics import format_prometheus, increment
 from app.security import get_request_secret_from_headers, verify_webhook_secret
-from app.tasks_client import CloudTasksEnqueueError, enqueue_meet_artifact_task
+from app.tasks_client import CloudTasksEnqueueError, build_task_payload, enqueue_meet_artifact_task
 from app.validation import (
     is_event_of_interest,
     parse_request_body,
@@ -143,6 +144,29 @@ async def meet_webhook(request: Request) -> Response:
             status_code=status,
             content={"error": "enqueue_failed", "message": str(e)},
         )
+
+    # Audit DB: record event_received (POAGENT-005); skip if not configured or on error
+    if config.audit_db_url:
+        try:
+            payload = build_task_payload(parsed)
+            dedup_key = payload["dedup_key"]
+            upsert_event_received(
+                config.audit_db_url,
+                conference_record_id=parsed.conference_record_id,
+                project_id=config.audit_project_id,
+                workspace_event_id=parsed.workspace_event_id,
+                dedup_key=dedup_key,
+                occurred_at=parsed.occurred_at,
+            )
+        except AuditClientError as e:
+            logger.warning(
+                "audit_write_failed",
+                extra={
+                    "workspace_event_id": parsed.workspace_event_id,
+                    "conference_record_id": parsed.conference_record_id,
+                    "error": str(e),
+                },
+            )
 
     increment("webhook_events_accepted")
     logger.info(

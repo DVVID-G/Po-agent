@@ -30,6 +30,9 @@ class Config:
     gcs_raw_bucket: str
     default_project_slug: str
 
+    # Audit DB (POAGENT-005): optional; when set, raw_persisted/failed/no_transcript are written
+    audit_db_url: str = ""
+
     # Log level
     log_level: str = "INFO"
 
@@ -50,6 +53,7 @@ class Config:
             max_attempts = 5
         gcs_raw_bucket = os.environ.get("GCS_RAW_BUCKET", "").strip()
         default_project_slug = os.environ.get("DEFAULT_PROJECT_SLUG", "default").strip() or "default"
+        audit_db_url = os.environ.get("AUDIT_DB_URL", "").strip()
         log_level = os.environ.get("LOG_LEVEL", "INFO").strip().upper()
 
         return cls(
@@ -59,6 +63,7 @@ class Config:
             max_attempts=max_attempts,
             gcs_raw_bucket=gcs_raw_bucket,
             default_project_slug=default_project_slug,
+            audit_db_url=audit_db_url,
             log_level=log_level,
         )
 

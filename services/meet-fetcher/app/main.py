@@ -14,6 +14,13 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
+from app.audit_client import (
+    AuditClientError,
+    upsert_failed,
+    upsert_no_transcript,
+    upsert_raw_persisted,
+    upsert_transcript_expired,
+)
 from app.config import Config, SERVICE_NAME
 from app.dlq_client import DLQPublishError, publish_to_dlq
 from app.gcs_client import GCSWriteError, write_raw_transcript
@@ -53,6 +60,94 @@ def _parse_retry_count(request: Request) -> int:
         return max(0, int(raw))
     except ValueError:
         return 0
+
+
+def _audit_raw_persisted(
+    config: Config, payload: TaskPayload, status: str
+) -> None:
+    """Write audit raw_persisted or no_transcript; log on error."""
+    if not config.audit_db_url or not payload.conference_record_id:
+        return
+    try:
+        project_id = config.default_project_slug
+        dedup = payload.dedup_key or f"{payload.conference_record_id}:{payload.event_type}:{payload.occurred_at or ''}"
+        if status == "no_transcript":
+            upsert_no_transcript(
+                config.audit_db_url,
+                conference_record_id=payload.conference_record_id,
+                project_id=project_id,
+                workspace_event_id=payload.workspace_event_id,
+                dedup_key=dedup,
+            )
+        else:
+            upsert_raw_persisted(
+                config.audit_db_url,
+                conference_record_id=payload.conference_record_id,
+                project_id=project_id,
+                workspace_event_id=payload.workspace_event_id,
+                dedup_key=dedup,
+            )
+    except AuditClientError as e:
+        logger.warning(
+            "audit_write_failed",
+            extra={
+                "conference_record_id": payload.conference_record_id,
+                "workspace_event_id": payload.workspace_event_id,
+                "error": str(e),
+            },
+        )
+
+
+def _audit_failed(config: Config, payload: TaskPayload, reason: str) -> None:
+    """Write audit failed; log on error."""
+    if not config.audit_db_url or not payload.conference_record_id:
+        return
+    try:
+        dedup = payload.dedup_key or f"{payload.conference_record_id}:{payload.event_type}:{payload.occurred_at or ''}"
+        upsert_failed(
+            config.audit_db_url,
+            conference_record_id=payload.conference_record_id,
+            project_id=config.default_project_slug,
+            workspace_event_id=payload.workspace_event_id,
+            dedup_key=dedup,
+            failure_reason=reason,
+        )
+    except AuditClientError as e:
+        logger.warning(
+            "audit_write_failed",
+            extra={
+                "conference_record_id": payload.conference_record_id,
+                "workspace_event_id": payload.workspace_event_id,
+                "error": str(e),
+            },
+        )
+
+
+def _audit_transcript_expired(
+    config: Config, payload: TaskPayload, reason: str
+) -> None:
+    """Write audit transcript_expired; log on error."""
+    if not config.audit_db_url or not payload.conference_record_id:
+        return
+    try:
+        dedup = payload.dedup_key or f"{payload.conference_record_id}:{payload.event_type}:{payload.occurred_at or ''}"
+        upsert_transcript_expired(
+            config.audit_db_url,
+            conference_record_id=payload.conference_record_id,
+            project_id=config.default_project_slug,
+            workspace_event_id=payload.workspace_event_id,
+            dedup_key=dedup,
+            failure_reason=reason,
+        )
+    except AuditClientError as e:
+        logger.warning(
+            "audit_write_failed",
+            extra={
+                "conference_record_id": payload.conference_record_id,
+                "workspace_event_id": payload.workspace_event_id,
+                "error": str(e),
+            },
+        )
 
 
 @app.get("/health")
@@ -131,6 +226,7 @@ async def process_meet_artifact(request: Request) -> JSONResponse:
                 )
             except GCSWriteError as e:
                 reason = str(e)
+                _audit_failed(config, payload, reason)
                 logger.exception(
                     "persist_failed",
                     extra={
@@ -161,11 +257,20 @@ async def process_meet_artifact(request: Request) -> JSONResponse:
                         "object_path": object_path,
                     },
                 )
+            _audit_raw_persisted(config, payload, result.status)
+        elif result.status == "no_transcript":
+            _audit_raw_persisted(config, payload, "no_transcript")
 
         increment("fetcher_tasks_success")
         return JSONResponse(status_code=200, content=result.to_dict())
     except MeetAPIError as e:
-        reason = e.message if len(e.message) <= 500 else e.message[:500] + "..."
+        reason = str(e)
+        if len(reason) > 500:
+            reason = reason[:500] + "..."
+        if e.status_code == 404 or "expired" in reason.lower() or "unavailable" in reason.lower() or "not found" in reason.lower():
+            _audit_transcript_expired(config, payload, reason)
+        else:
+            _audit_failed(config, payload, reason)
         logger.exception(
             "meet_api_error",
             extra={
@@ -189,6 +294,7 @@ async def process_meet_artifact(request: Request) -> JSONResponse:
         )
     except Exception as e:
         reason = str(e)
+        _audit_failed(config, payload, reason)
         logger.exception(
             "process_error",
             extra={

@@ -25,6 +25,7 @@ class MeetAPIError(Exception):
 
     def __init__(self, message: str, status_code: Optional[int] = None, transient: bool = True):
         super().__init__(message)
+        self.message = message
         self.status_code = status_code
         self.transient = transient
 
