@@ -1,0 +1,31 @@
+# Git and IDE
+.git
+.gitignore
+.cursor
+
+# Python
+__pycache__
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache
+.coverage
+htmlcov
+*.egg-info
+.eggs
+venv
+.venv
+env
+
+# Tests and dev (not needed in image)
+tests
+requirements-dev.txt
+*.md
+
+# Local env (secrets)
+.env
+.env.*
+!.env.example
+
+# Docs (optional; keep image minimal)
+docs
