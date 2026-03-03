@@ -124,7 +124,7 @@ Same flow as sequential steps:
 
 | Component | Responsibility |
 |-----------|----------------|
-| **Event Receiver** | Public webhook (Cloud Run/Functions) receiving Workspace Events when artifacts are ready. |
+| **Event Receiver** | Public webhook (Cloud Run/Functions) receiving Workspace Events when artifacts are ready. API contract and subscription setup: [Event Receiver Webhook](event-receiver-webhook.md). |
 | **Orchestrator / Queue** | Pub/Sub + Cloud Tasks for reliability and retries. |
 | **Fetcher** | Calls Meet API for `conferenceRecords`, `transcripts`, `entries`; persists `raw_transcript.json`. |
 | **Raw persistence** | Immediate copy of transcript to GCS/Drive (before API expiry window). |

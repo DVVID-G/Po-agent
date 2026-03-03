@@ -28,7 +28,7 @@
 - [ ] Document endpoint URL and payload contract for subscription configuration.
 
 **NOTAS TECNICAS / DEPENDENCIAS:**  
-PRD Section 1.4 Event Receiver; Workspace Events API subscription must be configured to target this endpoint.
+PRD Section 1.4 Event Receiver; Workspace Events API subscription must be configured to target this endpoint. Endpoint URL, payload contract, and subscription setup: [Event Receiver Webhook](event-receiver-webhook.md). Implementation: `services/workspace-events-receiver/`.
 
 ---
 
