@@ -1,0 +1,157 @@
+"""
+Meet Fetcher: Cloud Tasks worker that fetches transcript entries from Meet API (POAGENT-003).
+
+Exposes POST /process-meet-artifact to receive tasks from Cloud Tasks, calls Meet REST API
+for conference records and transcript entries, and returns structured JSON for raw persistence.
+On last retry failure, publishes to DLQ topic. See docs/queue-consumer-contract.md.
+"""
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from app.config import Config, SERVICE_NAME
+from app.dlq_client import DLQPublishError, publish_to_dlq
+from app.meet_client import MeetAPIError, fetch_transcript
+from app.metrics import format_prometheus, increment
+from app.schemas import TaskPayload
+
+logger = logging.getLogger(__name__)
+
+
+def get_config() -> Config:
+    """Return application config (loaded once at startup)."""
+    return Config.from_env()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Configure logging level from config at startup."""
+    config = get_config()
+    logging.getLogger().setLevel(getattr(logging, config.log_level, logging.INFO))
+    yield
+
+
+app = FastAPI(
+    title="Meet Fetcher",
+    description="Cloud Tasks worker: fetches Meet transcript entries and returns raw_transcript JSON.",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+
+def _parse_retry_count(request: Request) -> int:
+    """Parse X-CloudTasks-TaskRetryCount header (zero-based attempt)."""
+    raw = request.headers.get("X-CloudTasks-TaskRetryCount", "0")
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
+@app.get("/health")
+async def health():
+    """Health check for Cloud Run."""
+    return {"status": "ok", "service": SERVICE_NAME}
+
+
+@app.get("/metrics")
+async def metrics():
+    """Prometheus-format metrics."""
+    return PlainTextResponse(format_prometheus(), media_type="text/plain; charset=utf-8")
+
+
+@app.post("/process-meet-artifact")
+async def process_meet_artifact(request: Request) -> JSONResponse:
+    """
+    Process a Meet artifact task from Cloud Tasks.
+
+    Body: TaskPayload (conference_record_id, event_type, workspace_event_id, etc.).
+    On success returns 200 with RawTranscriptResponse (raw_transcript shape).
+    On failure returns 5xx (or 4xx if permanent); on last attempt publishes to DLQ first.
+    """
+    config = get_config()
+    increment("fetcher_tasks_received")
+
+    try:
+        body = await request.json()
+    except Exception as e:
+        logger.warning("invalid_json", extra={"error": str(e)})
+        increment("fetcher_tasks_failed")
+        return JSONResponse(status_code=400, content={"error": "invalid_json", "message": str(e)})
+
+    try:
+        payload = TaskPayload.model_validate(body)
+    except Exception as e:
+        logger.warning("validation_error", extra={"error": str(e)})
+        increment("fetcher_tasks_failed")
+        return JSONResponse(
+            status_code=400,
+            content={"error": "validation_failed", "message": str(e)},
+        )
+
+    if not payload.conference_record_id:
+        increment("fetcher_tasks_failed")
+        return JSONResponse(
+            status_code=400,
+            content={"error": "missing_conference_record_id"},
+        )
+
+    task_retry_count = _parse_retry_count(request)
+    is_last_attempt = task_retry_count >= config.max_attempts - 1
+
+    try:
+        result = fetch_transcript(
+            config,
+            conference_record_id=payload.conference_record_id,
+            workspace_event_id=payload.workspace_event_id,
+            event_type=payload.event_type,
+            dedup_key=payload.dedup_key,
+        )
+        increment("fetcher_tasks_success")
+        return JSONResponse(status_code=200, content=result.to_dict())
+    except MeetAPIError as e:
+        reason = e.message if len(e.message) <= 500 else e.message[:500] + "..."
+        logger.exception(
+            "meet_api_error",
+            extra={
+                "conference_record_id": payload.conference_record_id,
+                "workspace_event_id": payload.workspace_event_id,
+                "status_code": e.status_code,
+                "reason": reason,
+            },
+        )
+        increment("fetcher_tasks_failed")
+        if is_last_attempt and config.is_dlq_configured():
+            try:
+                publish_to_dlq(config, payload, reason=reason, task_retry_count=task_retry_count)
+                increment("fetcher_dlq_published")
+            except DLQPublishError:
+                pass
+        status = 503 if e.transient else (404 if e.status_code == 404 else 500)
+        return JSONResponse(
+            status_code=status,
+            content={"error": "meet_api_error", "message": reason},
+        )
+    except Exception as e:
+        reason = str(e)
+        logger.exception(
+            "process_error",
+            extra={
+                "conference_record_id": payload.conference_record_id,
+                "workspace_event_id": payload.workspace_event_id,
+            },
+        )
+        increment("fetcher_tasks_failed")
+        if is_last_attempt and config.is_dlq_configured():
+            try:
+                publish_to_dlq(config, payload, reason=reason, task_retry_count=task_retry_count)
+                increment("fetcher_dlq_published")
+            except DLQPublishError:
+                pass
+        return JSONResponse(
+            status_code=503,
+            content={"error": "internal_error", "message": reason},
+        )
