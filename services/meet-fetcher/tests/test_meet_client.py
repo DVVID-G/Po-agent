@@ -20,6 +20,8 @@ def config():
         dlq_topic_project="",
         dlq_topic_id="",
         max_attempts=5,
+        gcs_raw_bucket="",
+        default_project_slug="default",
         log_level="INFO",
     )
 
