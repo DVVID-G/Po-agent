@@ -150,6 +150,9 @@ PRD F9, Section 1.4 Audit DB; Flow 3 deletion requests.
 **NOTAS TECNICAS / DEPENDENCIAS:**  
 PRD US1; depends on POAGENT-001 to POAGENT-005.
 
+**Acceptance (POAGENT-006):**  
+Procedure and checklist: [acceptance-poagent-006.md](acceptance-poagent-006.md). Sign-off: (1) Pipeline triggered by Workspace Event (transcript ended/file generated). (2) Raw transcript persisted at canonical path `Projects/{project_slug}/meetings/{YYYYMMDD_HHMM}/raw_transcript.json`. (3) Status recorded in Audit DB (`event_received`, then `raw_persisted` or `no_transcript`/`failed`/`transcript_expired`). (4) Organizer links: N/A (notification story).
+
 ---
 
 ## EPIC 2 — Agent pipeline and artifact generation (Phase 2)
