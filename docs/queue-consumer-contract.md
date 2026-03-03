@@ -54,8 +54,8 @@ Example:
 
 ## Response
 
-- **2xx:** Task is considered successful. Cloud Tasks will not retry.
-- **4xx / 5xx:** Task is considered failed. Cloud Tasks will retry according to the queue retry policy (max attempts, backoff). If the Fetcher detects the last attempt (via `X-CloudTasks-TaskRetryCount`), it should publish the payload to the dead-letter topic before returning (see [infra-queue-and-dlq.md](infra-queue-and-dlq.md)).
+- **2xx:** Task is considered successful. Cloud Tasks will not retry. When GCS persistence is configured (POAGENT-004), the Fetcher has written `raw_transcript.json` to the canonical path `Projects/{project_slug}/meetings/{YYYYMMDD_HHMM}/raw_transcript.json` before returning 200; the response body is unchanged (raw_transcript-shaped JSON).
+- **4xx / 5xx:** Task is considered failed. Cloud Tasks will retry according to the queue retry policy (max attempts, backoff). If the Fetcher detects the last attempt (via `X-CloudTasks-TaskRetryCount`), it should publish the payload to the dead-letter topic before returning (see [infra-queue-and-dlq.md](infra-queue-and-dlq.md)). Persistence failures (e.g. GCS write error) are returned as 503 so the task is retried; no downstream Agent run is triggered until persistence succeeds.
 
 The response body is not required to follow a specific schema; Cloud Tasks only uses the status code. For debugging, the Fetcher may return a JSON body (e.g. `{"status": "ok"}` or `{"error": "..."}`).
 
