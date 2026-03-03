@@ -25,13 +25,47 @@ Set these when deploying (or via Secret Manager / env files):
 
 ## Create the Cloud Tasks queue
 
-Create the queue in the same project (or the project you will set in `TASKS_PROJECT`):
+Create the queue in the same project (or the project you will set in `TASKS_PROJECT`). The Event Receiver uses this queue (via `TASKS_PROJECT`, `TASKS_LOCATION`, `TASKS_QUEUE`); use the same queue name, e.g. `meet-artifacts-queue`.
+
+### Retry policy
+
+The queue is configured with an explicit retry policy so that failed tasks are retried with backoff and do not retry indefinitely:
+
+| Parameter | Value | Rationale |
+|-----------|--------|-----------|
+| `max_attempts` | 5 | Avoid infinite retries; after 5 failures the task is dropped (use dead-letter for inspection). |
+| `min_backoff` | 10s | Minimum wait before first retry. |
+| `max_backoff` | 300s (5 min) | Cap on backoff between retries. |
+| `max_retry_duration` | 3600s (1 h) | Total time limit for retrying a task from first attempt. |
+| `max_doublings` | 4 | Number of times the backoff duration doubles (exponential backoff). |
+
+### Create queue with retry policy
 
 ```bash
 gcloud tasks queues create meet-artifacts-queue \
   --project=YOUR_PROJECT_ID \
-  --location=YOUR_REGION
+  --location=YOUR_REGION \
+  --max-attempts=5 \
+  --min-backoff=10s \
+  --max-backoff=300s \
+  --max-retry-duration=3600s \
+  --max-doublings=4
 ```
+
+If the queue already exists and you need to update the retry policy:
+
+```bash
+gcloud tasks queues update meet-artifacts-queue \
+  --project=YOUR_PROJECT_ID \
+  --location=YOUR_REGION \
+  --max-attempts=5 \
+  --min-backoff=10s \
+  --max-backoff=300s \
+  --max-retry-duration=3600s \
+  --max-doublings=4
+```
+
+For a reusable script, see [scripts/create-meet-artifacts-queue.sh](../../scripts/create-meet-artifacts-queue.sh). Dead-letter and alerting are described in [docs/infra-queue-and-dlq.md](../../docs/infra-queue-and-dlq.md).
 
 ## Build and deploy with gcloud
 

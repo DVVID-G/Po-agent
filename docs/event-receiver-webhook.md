@@ -21,7 +21,7 @@ flowchart LR
 
 1. **Workspace Events API** (via a Pub/Sub push subscription) sends HTTP POST requests to the webhook URL.
 2. **Webhook (Cloud Run)** validates the payload, extracts `conferenceRecordId`, and creates a task in **Cloud Tasks**.
-3. **Cloud Tasks** delivers the task to the **Fetcher** (HTTP target) for transcript fetch and persistence.
+3. **Cloud Tasks** delivers the task to the **Fetcher** (HTTP target) for transcript fetch and persistence. The Fetcher contract (endpoint, request body, headers) is defined in [queue-consumer-contract.md](queue-consumer-contract.md).
 
 ## Endpoint
 
