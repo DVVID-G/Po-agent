@@ -26,6 +26,10 @@ class Config:
     # Queue retry policy: must match Cloud Tasks queue config (e.g. 5)
     max_attempts: int
 
+    # GCS raw transcript persistence (POAGENT-004)
+    gcs_raw_bucket: str
+    default_project_slug: str
+
     # Log level
     log_level: str = "INFO"
 
@@ -44,6 +48,8 @@ class Config:
             max_attempts = max(1, int(max_attempts_str))
         except ValueError:
             max_attempts = 5
+        gcs_raw_bucket = os.environ.get("GCS_RAW_BUCKET", "").strip()
+        default_project_slug = os.environ.get("DEFAULT_PROJECT_SLUG", "default").strip() or "default"
         log_level = os.environ.get("LOG_LEVEL", "INFO").strip().upper()
 
         return cls(
@@ -51,9 +57,15 @@ class Config:
             dlq_topic_project=dlq_topic_project,
             dlq_topic_id=dlq_topic_id,
             max_attempts=max_attempts,
+            gcs_raw_bucket=gcs_raw_bucket,
+            default_project_slug=default_project_slug,
             log_level=log_level,
         )
 
     def is_dlq_configured(self) -> bool:
         """Return True if DLQ topic is configured for publishing failed tasks."""
         return bool(self.dlq_topic_project and self.dlq_topic_id)
+
+    def is_gcs_persistence_enabled(self) -> bool:
+        """Return True if raw transcript persistence to GCS is configured."""
+        return bool(self.gcs_raw_bucket)

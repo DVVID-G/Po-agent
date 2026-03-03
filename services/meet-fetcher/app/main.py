@@ -2,10 +2,12 @@
 Meet Fetcher: Cloud Tasks worker that fetches transcript entries from Meet API (POAGENT-003).
 
 Exposes POST /process-meet-artifact to receive tasks from Cloud Tasks, calls Meet REST API
-for conference records and transcript entries, and returns structured JSON for raw persistence.
-On last retry failure, publishes to DLQ topic. See docs/queue-consumer-contract.md.
+for conference records and transcript entries, persists raw_transcript.json to GCS (POAGENT-004),
+and returns structured JSON. On last retry failure, publishes to DLQ topic.
+See docs/queue-consumer-contract.md.
 """
 
+import json
 import logging
 from contextlib import asynccontextmanager
 
@@ -14,8 +16,10 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from app.config import Config, SERVICE_NAME
 from app.dlq_client import DLQPublishError, publish_to_dlq
+from app.gcs_client import GCSWriteError, write_raw_transcript
 from app.meet_client import MeetAPIError, fetch_transcript
 from app.metrics import format_prometheus, increment
+from app.persistence import build_canonical_path, get_meeting_datetime_from_payload
 from app.schemas import TaskPayload
 
 logger = logging.getLogger(__name__)
@@ -110,6 +114,54 @@ async def process_meet_artifact(request: Request) -> JSONResponse:
             event_type=payload.event_type,
             dedup_key=payload.dedup_key,
         )
+
+        if config.is_gcs_persistence_enabled():
+            meeting_dt = get_meeting_datetime_from_payload(
+                payload.occurred_at,
+                result.fetched_at,
+            )
+            path_prefix = build_canonical_path(config.default_project_slug, meeting_dt)
+            object_path = f"{path_prefix}raw_transcript.json"
+            content = json.dumps(result.to_dict(), ensure_ascii=False).encode("utf-8")
+            try:
+                write_raw_transcript(
+                    config.gcs_raw_bucket,
+                    object_path,
+                    content,
+                )
+            except GCSWriteError as e:
+                reason = str(e)
+                logger.exception(
+                    "persist_failed",
+                    extra={
+                        "conference_record_id": payload.conference_record_id,
+                        "workspace_event_id": payload.workspace_event_id,
+                        "object_path": object_path,
+                    },
+                )
+                increment("fetcher_tasks_failed")
+                if is_last_attempt and config.is_dlq_configured():
+                    try:
+                        publish_to_dlq(
+                            config, payload, reason=reason, task_retry_count=task_retry_count
+                        )
+                        increment("fetcher_dlq_published")
+                    except DLQPublishError:
+                        pass
+                return JSONResponse(
+                    status_code=503,
+                    content={"error": "persist_failed", "message": reason},
+                )
+            if result.status == "partial":
+                logger.warning(
+                    "partial_transcript_persisted",
+                    extra={
+                        "conference_record_id": payload.conference_record_id,
+                        "workspace_event_id": payload.workspace_event_id,
+                        "object_path": object_path,
+                    },
+                )
+
         increment("fetcher_tasks_success")
         return JSONResponse(status_code=200, content=result.to_dict())
     except MeetAPIError as e:
