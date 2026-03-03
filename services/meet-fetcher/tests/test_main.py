@@ -28,6 +28,7 @@ def config_no_gcs():
         max_attempts=5,
         gcs_raw_bucket="",
         default_project_slug="default",
+        audit_db_url="",
         log_level="INFO",
     )
 
@@ -42,6 +43,7 @@ def config_with_gcs():
         max_attempts=5,
         gcs_raw_bucket="test-raw-bucket",
         default_project_slug="default",
+        audit_db_url="",
         log_level="INFO",
     )
 
@@ -81,15 +83,20 @@ def test_process_meet_artifact_missing_conference_id(client):
 def test_process_meet_artifact_success(mock_fetch, mock_get_config, client, config_no_gcs):
     """POST with valid payload returns 200 and raw_transcript shape (GCS disabled)."""
     mock_get_config.return_value = config_no_gcs
-    mock_fetch.return_value = type("R", (), {"to_dict": lambda self: {
-        "conference_record_id": "cr1",
-        "workspace_event_id": "ev1",
-        "event_type": "evt",
-        "dedup_key": "dk",
-        "fetched_at": "2025-03-02T12:00:00Z",
+    mock_result = type("R", (), {
+        "to_dict": lambda self: {
+            "conference_record_id": "cr1",
+            "workspace_event_id": "ev1",
+            "event_type": "evt",
+            "dedup_key": "dk",
+            "fetched_at": "2025-03-02T12:00:00Z",
+            "status": "ok",
+            "entries": [{"speaker": "p1", "start_time": "0", "end_time": "1", "text": "Hi"}],
+        },
         "status": "ok",
-        "entries": [{"speaker": "p1", "start_time": "0", "end_time": "1", "text": "Hi"}],
-    }})()
+        "fetched_at": "2025-03-02T12:00:00Z",
+    })()
+    mock_fetch.return_value = mock_result
     r = client.post(
         "/process-meet-artifact",
         json={
@@ -175,3 +182,170 @@ def test_process_meet_artifact_persist_failure_returns_503(
     )
     assert r.status_code == 503
     assert "persist_failed" in r.json().get("error", "")
+
+
+@patch("app.main.get_config")
+@patch("app.main.upsert_raw_persisted")
+@patch("app.main.write_raw_transcript")
+@patch("app.main.fetch_transcript")
+def test_audit_raw_persisted_called_on_success(
+    mock_fetch, mock_write, mock_upsert_raw, mock_get_config, client
+):
+    """When AUDIT_DB_URL is set and GCS write succeeds, upsert_raw_persisted is called."""
+    config_with_audit = Config(
+        meet_api_base_url="https://meet.googleapis.com/v2",
+        dlq_topic_project="",
+        dlq_topic_id="",
+        max_attempts=5,
+        gcs_raw_bucket="test-bucket",
+        default_project_slug="proj1",
+        audit_db_url="postgresql://localhost/audit",
+        log_level="INFO",
+    )
+    mock_get_config.return_value = config_with_audit
+    raw = {
+        "conference_record_id": "cr1",
+        "workspace_event_id": "ev1",
+        "event_type": "evt",
+        "dedup_key": "dk",
+        "fetched_at": "2025-03-02T12:00:00Z",
+        "status": "ok",
+        "entries": [],
+    }
+    mock_result = type("R", (), {
+        "to_dict": lambda self: raw,
+        "status": "ok",
+        "fetched_at": "2025-03-02T12:00:00Z",
+    })()
+    mock_fetch.return_value = mock_result
+    r = client.post(
+        "/process-meet-artifact",
+        json={
+            "conference_record_id": "cr1",
+            "event_type": "evt",
+            "workspace_event_id": "ev1",
+            "dedup_key": "dk",
+        },
+    )
+    assert r.status_code == 200
+    mock_upsert_raw.assert_called_once()
+    call_kw = mock_upsert_raw.call_args[1]
+    assert call_kw["conference_record_id"] == "cr1"
+    assert call_kw["project_id"] == "proj1"
+    assert call_kw["dedup_key"] == "dk"
+
+
+@patch("app.main.get_config")
+@patch("app.main.upsert_no_transcript")
+@patch("app.main.fetch_transcript")
+def test_audit_no_transcript_called_when_status_no_transcript(
+    mock_fetch, mock_upsert_no, mock_get_config, client
+):
+    """When result.status is no_transcript and audit is configured, upsert_no_transcript is called."""
+    config_with_audit = Config(
+        meet_api_base_url="https://meet.googleapis.com/v2",
+        dlq_topic_project="",
+        dlq_topic_id="",
+        max_attempts=5,
+        gcs_raw_bucket="",
+        default_project_slug="proj1",
+        audit_db_url="postgresql://localhost/audit",
+        log_level="INFO",
+    )
+    mock_get_config.return_value = config_with_audit
+    raw = {
+        "conference_record_id": "cr1",
+        "workspace_event_id": "ev1",
+        "event_type": "evt",
+        "dedup_key": "dk",
+        "fetched_at": "2025-03-02T12:00:00Z",
+        "status": "no_transcript",
+        "entries": [],
+    }
+    mock_fetch.return_value = type("R", (), {"to_dict": lambda self: raw, "status": "no_transcript"})()
+    r = client.post(
+        "/process-meet-artifact",
+        json={
+            "conference_record_id": "cr1",
+            "event_type": "evt",
+            "workspace_event_id": "ev1",
+            "dedup_key": "dk",
+        },
+    )
+    assert r.status_code == 200
+    mock_upsert_no.assert_called_once()
+
+
+@patch("app.main.get_config")
+@patch("app.main.upsert_failed")
+@patch("app.main.write_raw_transcript")
+@patch("app.main.fetch_transcript")
+def test_audit_failed_called_on_gcs_error(
+    mock_fetch, mock_write, mock_upsert_failed, mock_get_config, client, config_with_gcs
+):
+    """When GCS write fails and audit is configured, upsert_failed is called."""
+    config_audit = Config(
+        meet_api_base_url="https://meet.googleapis.com/v2",
+        dlq_topic_project="",
+        dlq_topic_id="",
+        max_attempts=5,
+        gcs_raw_bucket="test-raw-bucket",
+        default_project_slug="default",
+        audit_db_url="postgresql://localhost/audit",
+        log_level="INFO",
+    )
+    mock_get_config.return_value = config_audit
+    mock_fetch.return_value = type("R", (), {
+        "to_dict": lambda self: {"conference_record_id": "cr1", "status": "ok", "entries": [], "fetched_at": "2025-03-02T12:00:00Z"},
+        "status": "ok",
+        "fetched_at": "2025-03-02T12:00:00Z",
+    })()
+    from app.gcs_client import GCSWriteError
+    mock_write.side_effect = GCSWriteError("Permission denied")
+    r = client.post(
+        "/process-meet-artifact",
+        json={
+            "conference_record_id": "cr1",
+            "event_type": "evt",
+            "workspace_event_id": "ev1",
+            "dedup_key": "dk",
+        },
+    )
+    assert r.status_code == 503
+    mock_upsert_failed.assert_called_once()
+    call_kw = mock_upsert_failed.call_args[1]
+    assert "Permission denied" in (call_kw.get("failure_reason") or "")
+
+
+@patch("app.main.get_config")
+@patch("app.main.upsert_transcript_expired")
+@patch("app.main.fetch_transcript")
+def test_audit_transcript_expired_called_on_404(
+    mock_fetch, mock_upsert_expired, mock_get_config, client, config_no_gcs
+):
+    """When Meet API returns 404 and audit is configured, upsert_transcript_expired is called."""
+    from app.meet_client import MeetAPIError
+
+    config_audit = Config(
+        meet_api_base_url="https://meet.googleapis.com/v2",
+        dlq_topic_project="",
+        dlq_topic_id="",
+        max_attempts=5,
+        gcs_raw_bucket="",
+        default_project_slug="default",
+        audit_db_url="postgresql://localhost/audit",
+        log_level="INFO",
+    )
+    mock_get_config.return_value = config_audit
+    mock_fetch.side_effect = MeetAPIError("Not found", status_code=404, transient=False)
+    r = client.post(
+        "/process-meet-artifact",
+        json={
+            "conference_record_id": "cr1",
+            "event_type": "evt",
+            "workspace_event_id": "ev1",
+            "dedup_key": "dk",
+        },
+    )
+    assert r.status_code == 404
+    mock_upsert_expired.assert_called_once()
